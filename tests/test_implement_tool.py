@@ -25,11 +25,26 @@ PROMPT="$(cat)"
 [[ $PROMPT =~ handover\ doc\ to\ \`([^\`]+)\` ]]
 HANDOVER="${BASH_REMATCH[1]}"
 
+# Detect if this is an escalator invocation (handover in prompt content).
+if [[ $PROMPT == *"# Handover:"* ]]; then
+  # Escalator prompt uses "# Handover: path" format — extract the path from that line.
+  HANDOVER=$(echo "$PROMPT" | grep "^# Handover:" | head -1 | sed 's/^# Handover: //' | tr -d '\r')
+  REPO_ROOT="$ADD_DIR_HACK"  # tests pass repo root via env
+  cat >> "$REPO_ROOT/$HANDOVER" <<'EOF'
+
+## Sonnet escalation (resolved)
+
+Resolved the issue.
+EOF
+  echo '{"result": "Escalation resolved.", "usage": {"inputTokens": 100, "outputTokens": 50, "cacheCreationTokens": 0, "cacheReadTokens": 0}}'
+  exit 0
+fi
+
 # Find which spec by looking for the FAKE-MARKER lines inserted by tests.
 if [[ $PROMPT == *FAKE-MARKER:success* ]]; then
   # Worker writes a file in scratch (cwd) and reports success.
   echo "ok" > completed.txt
-  echo '{"result": "All checks passed."}'
+  echo '{"result": "All checks passed.", "usage": {"inputTokens": 100, "outputTokens": 50, "cacheCreationTokens": 0, "cacheReadTokens": 0}}'
   exit 0
 fi
 
@@ -48,16 +63,16 @@ task: from-fake
 ## What I tried
 - thing 1
 EOF
-  echo '{"result": "Handover written."}'
+  echo '{"result": "Handover written.", "usage": {"inputTokens": 100, "outputTokens": 50, "cacheCreationTokens": 0, "cacheReadTokens": 0}}'
   exit 0
 fi
 
 if [[ $PROMPT == *FAKE-MARKER:crash* ]]; then
-  echo '{"result": "boom"}' >&2
+  echo '{"result": "boom", "usage": {"inputTokens": 100, "outputTokens": 50, "cacheCreationTokens": 0, "cacheReadTokens": 0}}' >&2
   exit 7
 fi
 
-echo '{"result": "default-success"}'
+echo '{"result": "default-success", "usage": {"inputTokens": 100, "outputTokens": 50, "cacheCreationTokens": 0, "cacheReadTokens": 0}}'
 exit 0
 """
 
@@ -80,16 +95,16 @@ def _make_repo(tmp_path: Path) -> Path:
     return repo
 
 
-def _write_spec(repo: Path, num: int, name: str, marker: str) -> Path:
-    p = repo / ".cascade" / "specs" / f"{num:02d}-{name}.md"
-    p.write_text(f"# Task {num}: {name}\nFAKE-MARKER:{marker}\n")
+def _write_spec(repo: Path, prefix: str, name: str, marker: str) -> Path:
+    p = repo / ".cascade" / "specs" / f"{prefix}-{name}.md"
+    p.write_text(f"# Task {prefix}: {name}\nFAKE-MARKER:{marker}\n")
     return p
 
 
 def test_all_workers_succeed(tmp_path: Path, monkeypatch):
     repo = _make_repo(tmp_path)
-    s1 = _write_spec(repo, 1, "thing-a", "success")
-    s2 = _write_spec(repo, 2, "thing-b", "success")
+    s1 = _write_spec(repo, "01", "thing-a", "success")
+    s2 = _write_spec(repo, "02", "thing-b", "success")
 
     _make_fake_claude(tmp_path / "bin", repo)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
@@ -116,8 +131,8 @@ def test_all_workers_succeed(tmp_path: Path, monkeypatch):
 
 def test_worker_writes_handover(tmp_path: Path, monkeypatch):
     repo = _make_repo(tmp_path)
-    s1 = _write_spec(repo, 1, "thing-a", "success")
-    s2 = _write_spec(repo, 2, "thing-b", "handover")
+    s1 = _write_spec(repo, "01", "thing-a", "success")
+    s2 = _write_spec(repo, "02", "thing-b", "handover")
 
     _make_fake_claude(tmp_path / "bin", repo)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
@@ -141,7 +156,7 @@ def test_worker_writes_handover(tmp_path: Path, monkeypatch):
 
 def test_worker_crash_marks_not_ok(tmp_path: Path, monkeypatch):
     repo = _make_repo(tmp_path)
-    s1 = _write_spec(repo, 1, "thing-a", "crash")
+    s1 = _write_spec(repo, "01", "thing-a", "crash")
 
     _make_fake_claude(tmp_path / "bin", repo)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
@@ -196,7 +211,7 @@ def test_missing_spec_path_is_caller_error(tmp_path: Path):
 def test_parallelism_capped_by_config(tmp_path: Path, monkeypatch):
     """Three specs, max_parallel=2 — at most 2 ever run concurrently."""
     repo = _make_repo(tmp_path)
-    specs = [_write_spec(repo, i, f"thing-{i}", "success") for i in (1, 2, 3)]
+    specs = [_write_spec(repo, f"{i:02d}", f"thing-{i}", "success") for i in (1, 2, 3)]
 
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -244,3 +259,82 @@ echo '{{"result": "ok"}}'
 
     high_water = int(high.read_text().strip())
     assert high_water <= 2, f"expected at most 2 concurrent workers, saw {high_water}"
+
+
+def test_letter_suffix_spec_routes_to_prefixed_workdir(tmp_path: Path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    s1 = _write_spec(repo, "03a", "foo", "success")
+
+    _make_fake_claude(tmp_path / "bin", repo)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+
+    cfg = load_config(env={}, yaml_path=tmp_path / "noconfig.yaml")
+    result = asyncio.run(
+        implement_parallel(
+            spec_paths=[str(s1)],
+            conventions_path=None,
+            config=cfg,
+            repo_root=repo,
+            timeout=10,
+        )
+    )
+
+    assert result["ok"] is True
+    # Verify that the scratch dir is named after the full prefix, including the letter suffix
+    assert (repo / ".cascade" / "work" / "03a" / "completed.txt").exists()
+
+
+def test_auto_escalate_resolves_handover(tmp_path: Path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    s1 = _write_spec(repo, "01", "thing-a", "success")
+    s2 = _write_spec(repo, "02", "thing-b", "handover")
+
+    _make_fake_claude(tmp_path / "bin", repo)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+
+    cfg = load_config(env={}, yaml_path=tmp_path / "noconfig.yaml")
+    result = asyncio.run(
+        implement_parallel(
+            spec_paths=[str(s1), str(s2)],
+            conventions_path=None,
+            config=cfg,
+            repo_root=repo,
+            timeout=10,
+            auto_escalate=True,
+        )
+    )
+
+    assert result["ok"] is True
+    assert len(result["completed"]) == 2  # Both specs now completed
+    assert ".cascade/specs/01-thing-a.md" in result["completed"]
+    assert ".cascade/specs/02-thing-b.md" in result["completed"]
+    assert result["handovers"] == []  # No more handovers
+    assert result["resolved"] == 1  # One spec was escalated and resolved
+
+
+def test_implement_payload_has_cost(tmp_path: Path, monkeypatch):
+    """Verify that implement_parallel returns cost metrics in the payload."""
+    repo = _make_repo(tmp_path)
+    s1 = _write_spec(repo, "01", "thing-a", "success")
+
+    _make_fake_claude(tmp_path / "bin", repo)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+
+    cfg = load_config(env={}, yaml_path=tmp_path / "noconfig.yaml")
+    result = asyncio.run(
+        implement_parallel(
+            spec_paths=[str(s1)],
+            conventions_path=None,
+            config=cfg,
+            repo_root=repo,
+            timeout=10,
+        )
+    )
+
+    assert result["ok"] is True
+    assert "cost" in result
+    assert isinstance(result["cost"], dict)
+    assert result["cost"]["actual_usd"] > 0
+    assert result["cost"]["vs_all_sonnet_usd"] > 0
+    assert "tiers" in result["cost"]
+    assert len(result["cost"]["tiers"]) > 0

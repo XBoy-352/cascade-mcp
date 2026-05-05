@@ -48,6 +48,9 @@ Do not guess.
 - Don't include refactors or improvements that the brief didn't ask for.
 - Each spec should result in a coherent diff: don't split one logical
   change across multiple specs unless they're truly independent.
+- Specs whose Acceptance section cannot be verified by a shell command
+  are under-specified. If you can't write such a command, the spec is
+  missing detail or needs a human design call.
 
 ## Spec file template
 
@@ -76,7 +79,10 @@ status: ready         # or REQUIRES_HUMAN
 <sections from CONVENTIONS.md to re-read>
 
 ## Acceptance
-<bullet list of what "done" looks like — tests pass, file exists, etc.>
+<bullet list of what "done" looks like. At least one bullet MUST be a
+runnable shell command (pytest, grep, python -c, ruff check, etc.) that
+verifies done-ness. Vague phrasing like "tests pass" is not acceptable —
+state the exact command.>
 ```
 
 ## Plan file template

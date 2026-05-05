@@ -13,7 +13,7 @@ from cascade_mcp import artifacts, prompts
 from cascade_mcp.config import Config
 from cascade_mcp.subprocess_wrapper import run_claude_subprocess
 
-REVIEWER_TOOLS = ["Read", "Glob", "Grep", "Write"]
+REVIEWER_TOOLS = ["Read", "Glob", "Grep", "Bash", "Write"]
 DIFF_INLINE_LIMIT = 100_000  # chars; beyond this we point at a file instead
 
 
@@ -105,6 +105,10 @@ async def review(
     )
 
     review_exists = dirs.review.exists()
+
+    from cascade_mcp.cost import tier_cost_entry
+    cost_entry = tier_cost_entry(result.usage, config.reviewer, "reviewer")
+
     payload = {
         "ok": result.ok and review_exists,
         "review_path": str(dirs.review.relative_to(repo_root)) if review_exists else None,
@@ -113,6 +117,8 @@ async def review(
         "duration_s": round(result.duration_s, 2),
         "summary": result.text.strip()[:500] if result.ok else "",
         "stderr": result.stderr if not result.ok else "",
+        "cost": cost_entry,
     }
-    artifacts.record_run(dirs, "review", {k: v for k, v in payload.items() if k != "stderr"})
+    run_payload = {k: v for k, v in payload.items() if k != "stderr"}
+    artifacts.record_run(dirs, "review", run_payload)
     return payload

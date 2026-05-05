@@ -17,6 +17,7 @@ from cascade_mcp.tools import escalate as escalate_tool
 from cascade_mcp.tools import implement as implement_tool
 from cascade_mcp.tools import plan as plan_tool
 from cascade_mcp.tools import review as review_tool
+from cascade_mcp.tools import run_plan as run_plan_tool
 
 DISABLED_MESSAGE = "cascade disabled — do the work directly"
 WORKERS_DISABLED_MESSAGE = "cascade workers disabled — only plan/review available"
@@ -73,6 +74,7 @@ async def implement_parallel(
     conventions_path: str | None = None,
     preset: str | None = None,
     worker: str | None = None,
+    auto_escalate: bool = False,
 ) -> dict:
     """Execute multiple task specs in parallel via worker subprocesses.
 
@@ -81,6 +83,7 @@ async def implement_parallel(
         conventions_path: Optional path to a project conventions doc.
         preset: Override the configured preset for this call.
         worker: Override the worker model for this call.
+        auto_escalate: Automatically escalate handovers to resolve them.
 
     Each spec runs in its own scratch dir and either completes or
     writes a handover doc. Returns classified outcomes.
@@ -96,6 +99,7 @@ async def implement_parallel(
         conventions_path=conventions_path,
         config=cfg,
         repo_root=_repo_root(),
+        auto_escalate=auto_escalate,
     )
 
 
@@ -154,15 +158,63 @@ async def review(
 
 
 @mcp.tool()
+async def run_plan(
+    conventions_path: str | None = None,
+    preset: str | None = None,
+    worker: str | None = None,
+    escalator: str | None = None,
+) -> dict:
+    """Execute every spec in .cascade/specs/ in dependency-ordered waves.
+
+    Args:
+        conventions_path: Optional path to a project conventions doc.
+        preset: Override the configured preset for this call.
+        worker: Override the worker model for this call.
+        escalator: Override the escalator model for this call.
+
+    Reads specs, extracts dependency info, topologically sorts into waves,
+    runs each wave through implement_parallel with auto_escalate=True.
+    """
+    cfg = _config()
+    if cfg.disabled:
+        return {"ok": False, "error": DISABLED_MESSAGE}
+    if cfg.disable_workers:
+        return {"ok": False, "error": WORKERS_DISABLED_MESSAGE}
+    cfg = cfg.with_overrides(preset=preset, worker=worker, escalator=escalator)
+    return await run_plan_tool.run_plan(
+        conventions_path=conventions_path,
+        config=cfg,
+        repo_root=_repo_root(),
+    )
+
+
+@mcp.tool()
 def status() -> dict:
     """Report current cascade configuration and recent runs."""
+    from cascade_mcp.cost import run_cost_summary
     cfg = _config()
     dirs = artifacts.init_cascade_dir(_repo_root())
-    return {
+    runs = artifacts.recent_runs(dirs, limit=5)
+    tier_entries: list[dict] = []
+    for r in runs:
+        c = r.get("cost")
+        if isinstance(c, dict) and "tiers" in c:
+            tier_entries.extend(c["tiers"])
+        elif isinstance(c, dict) and "tier" in c:
+            tier_entries.append(c)
+    result = {
         **cfg.as_dict(),
         "repo_root": str(dirs.root),
-        "recent_runs": artifacts.recent_runs(dirs, limit=5),
+        "recent_runs": runs,
+        "cumulative_cost": run_cost_summary(tier_entries),
     }
+    if dirs.plan.exists():
+        states = artifacts.plan_spec_states(dirs)
+        summary: dict[str, int] = {}
+        for s in states:
+            summary[s["state"]] = summary.get(s["state"], 0) + 1
+        result["plan_status"] = {"specs": states, "summary": summary}
+    return result
 
 
 def main() -> None:

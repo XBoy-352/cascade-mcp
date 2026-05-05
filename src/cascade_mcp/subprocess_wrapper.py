@@ -37,6 +37,11 @@ class SubprocessResult:
                     return v
         return self.stdout
 
+    @property
+    def usage(self) -> "TokenUsage":
+        from cascade_mcp.cost import TokenUsage
+        return TokenUsage.from_parsed(self.parsed)
+
 
 async def run_claude_subprocess(
     prompt: str,

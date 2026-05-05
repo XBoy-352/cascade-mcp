@@ -27,15 +27,17 @@ from cascade_mcp.subprocess_wrapper import SubprocessResult, run_claude_subproce
 
 WORKER_TOOLS = ["Read", "Write", "Edit", "Bash", "Glob", "Grep"]
 
-# Match plan-style spec filenames: 01-name.md, 02-other-thing.md, ...
-SPEC_NAME_RE = re.compile(r"^(\d{2})-(.+)\.md$")
+# Match plan-style spec filenames: 01-name.md, 03a-name.md, 02-other-thing.md, ...
+SPEC_NAME_RE = re.compile(r"^(\d+[a-z]*)-(.+)\.md$")
 
 
-def _parse_spec_name(spec_path: Path) -> tuple[int, str]:
+def _parse_spec_name(spec_path: Path) -> tuple[str, str]:
     m = SPEC_NAME_RE.match(spec_path.name)
     if not m:
-        raise ValueError(f"spec filename must match NN-name.md: {spec_path.name}")
-    return int(m.group(1)), m.group(2)
+        raise ValueError(
+            f"spec filename must match NNN[a-z]-name.md: {spec_path.name}"
+        )
+    return m.group(1), m.group(2)
 
 
 def _build_user_message(
@@ -75,10 +77,10 @@ async def _run_one(
     timeout: int,
     semaphore: asyncio.Semaphore,
 ) -> dict:
-    num, name = _parse_spec_name(spec_path)
-    scratch = dirs.work_dir(num)
+    prefix, name = _parse_spec_name(spec_path)
+    scratch = dirs.work_dir(prefix)
     scratch.mkdir(parents=True, exist_ok=True)
-    handover_path = dirs.handover_path(num, name)
+    handover_path = dirs.handover_path(prefix, name)
 
     spec_body = spec_path.read_text()
     user_message = _build_user_message(
@@ -112,12 +114,15 @@ def _classify(
     Order matters: a handover file takes precedence over exit code,
     because a worker may have written one and then exited 0.
     """
+    from cascade_mcp.cost import tier_cost_entry
     rel_spec = str(spec_path.relative_to(repo_root))
+    cost_entry = tier_cost_entry(result.usage, "", "worker")
     common = {
         "spec": rel_spec,
         "model": "",  # filled by caller
         "duration_s": round(result.duration_s, 2),
         "summary": result.text.strip()[:1000] if result.ok else "",
+        "cost": cost_entry,
     }
     if handover_path.exists():
         return {
@@ -142,6 +147,7 @@ async def implement_parallel(
     config: Config,
     repo_root: Path,
     timeout: int = 600,
+    auto_escalate: bool = False,
 ) -> dict:
     """Run workers in parallel; return classified results.
 
@@ -185,10 +191,33 @@ async def implement_parallel(
     results = await asyncio.gather(*tasks, return_exceptions=False)
     for r in results:
         r["model"] = config.worker
+        r["cost"]["model"] = config.worker
+
+    resolved: list[str] = []
+    if auto_escalate:
+        from cascade_mcp.tools import escalate as escalate_tool
+
+        for r in results:
+            if r["outcome"] != "handover":
+                continue
+            esc = await escalate_tool.escalate(
+                handover_path=r["handover"],
+                config=config,
+                repo_root=repo_root,
+                timeout=timeout,
+            )
+            if esc.get("status") == "resolved":
+                r["outcome"] = "resolved"
+                resolved.append(r["spec"])
 
     completed = [r["spec"] for r in results if r["outcome"] == "completed"]
+    completed.extend([r["spec"] for r in results if r["outcome"] == "resolved"])
     handovers = [r["handover"] for r in results if r["outcome"] == "handover"]
     crashed = [r["spec"] for r in results if r["outcome"] == "crashed"]
+
+    from cascade_mcp.cost import run_cost_summary
+    tier_entries = [r["cost"] for r in results]
+    cost_summary = run_cost_summary(tier_entries)
 
     payload = {
         "ok": not crashed,
@@ -196,6 +225,8 @@ async def implement_parallel(
         "handovers": handovers,
         "crashed": crashed,
         "results": results,
+        "resolved": len(resolved),
+        "cost": cost_summary,
     }
     artifacts.record_run(
         dirs,
@@ -205,6 +236,8 @@ async def implement_parallel(
             "handovers": handovers,
             "crashed": crashed,
             "model": config.worker,
+            "resolved": len(resolved),
+            "cost": cost_summary,
         },
     )
     return payload

@@ -70,6 +70,9 @@ async def plan(
     specs_written = [str(p.relative_to(repo_root)) for p in artifacts.list_specs(dirs)]
     plan_exists = dirs.plan.exists()
 
+    from cascade_mcp.cost import tier_cost_entry
+    cost_entry = tier_cost_entry(result.usage, config.planner, "planner")
+
     payload = {
         "ok": result.ok and plan_exists,
         "plan_path": str(dirs.plan.relative_to(repo_root)) if plan_exists else None,
@@ -78,6 +81,8 @@ async def plan(
         "duration_s": round(result.duration_s, 2),
         "summary": result.text.strip() if result.ok else "",
         "stderr": result.stderr if not result.ok else "",
+        "cost": cost_entry,
     }
-    artifacts.record_run(dirs, "plan", {k: v for k, v in payload.items() if k != "stderr"})
+    run_payload = {k: v for k, v in payload.items() if k != "stderr"}
+    artifacts.record_run(dirs, "plan", run_payload)
     return payload

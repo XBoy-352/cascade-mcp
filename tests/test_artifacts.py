@@ -6,6 +6,7 @@ from cascade_mcp.artifacts import (
     init_cascade_dir,
     list_specs,
     parse_handover,
+    plan_spec_states,
     record_run,
     recent_runs,
     write_plan,
@@ -32,8 +33,8 @@ def test_init_is_idempotent(tmp_path: Path):
 
 def test_write_and_list_specs(tmp_path: Path):
     dirs = init_cascade_dir(tmp_path)
-    write_spec(dirs, 1, "Auth Middleware", "spec body 1")
-    write_spec(dirs, 2, "Rate Limiter!!", "spec body 2")
+    write_spec(dirs, "01", "Auth Middleware", "spec body 1")
+    write_spec(dirs, "02", "Rate Limiter!!", "spec body 2")
     specs = list_specs(dirs)
     assert [p.name for p in specs] == ["01-auth-middleware.md", "02-rate-limiter.md"]
     assert specs[0].read_text() == "spec body 1"
@@ -100,3 +101,49 @@ def test_cleanup_work_clears_scratch(tmp_path: Path):
     cleanup_work(dirs)
     assert dirs.work.exists()
     assert list(dirs.work.iterdir()) == []
+
+
+def test_write_spec_accepts_string_prefix(tmp_path: Path):
+    dirs = init_cascade_dir(tmp_path)
+    write_spec(dirs, "03a", "foo", "body")
+    assert (dirs.specs / "03a-foo.md").read_text() == "body"
+
+
+def test_plan_spec_states_pending_when_no_runs(tmp_path: Path):
+    dirs = init_cascade_dir(tmp_path)
+    write_spec(dirs, "01", "foo", "spec body 1")
+    write_spec(dirs, "02", "bar", "spec body 2")
+    states = plan_spec_states(dirs)
+    assert len(states) == 2
+    assert states[0] == {"spec": "01-foo.md", "state": "pending"}
+    assert states[1] == {"spec": "02-bar.md", "state": "pending"}
+
+
+def test_plan_spec_states_handover_when_file_exists(tmp_path: Path):
+    dirs = init_cascade_dir(tmp_path)
+    write_spec(dirs, "01", "foo", "spec body")
+    (dirs.handovers / "01-foo.md").write_text("# Handover\nStuck on something\n")
+    states = plan_spec_states(dirs)
+    assert len(states) == 1
+    assert states[0] == {"spec": "01-foo.md", "state": "handover"}
+
+
+def test_plan_spec_states_completed_from_recent_runs(tmp_path: Path):
+    dirs = init_cascade_dir(tmp_path)
+    write_spec(dirs, "01", "foo", "spec body")
+    write_spec(dirs, "02", "bar", "spec body")
+    record_run(dirs, "implement", {"completed": [".cascade/specs/01-foo.md"]})
+    states = plan_spec_states(dirs)
+    assert len(states) == 2
+    assert states[0] == {"spec": "01-foo.md", "state": "completed"}
+    assert states[1] == {"spec": "02-bar.md", "state": "pending"}
+
+
+def test_plan_spec_states_handover_beats_completed(tmp_path: Path):
+    dirs = init_cascade_dir(tmp_path)
+    write_spec(dirs, "01", "foo", "spec body")
+    (dirs.handovers / "01-foo.md").write_text("# Handover\n")
+    record_run(dirs, "implement", {"completed": [".cascade/specs/01-foo.md"]})
+    states = plan_spec_states(dirs)
+    assert len(states) == 1
+    assert states[0] == {"spec": "01-foo.md", "state": "handover"}

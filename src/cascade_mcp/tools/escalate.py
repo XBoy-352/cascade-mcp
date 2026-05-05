@@ -101,6 +101,9 @@ async def escalate(
     # count.
     is_resolved = bool(appended.strip()) and bool(RESOLVED_RE.search(appended))
 
+    from cascade_mcp.cost import tier_cost_entry
+    cost_entry = tier_cost_entry(result.usage, config.escalator, "escalator")
+
     payload: dict
     if is_resolved:
         payload = {
@@ -109,6 +112,7 @@ async def escalate(
             "model": config.escalator,
             "details": result.text.strip()[:500],
             "duration_s": round(result.duration_s, 2),
+            "cost": cost_entry,
         }
     else:
         payload = {
@@ -117,6 +121,7 @@ async def escalate(
             "model": config.escalator,
             "details": (result.text.strip() or result.stderr.strip())[:500],
             "duration_s": round(result.duration_s, 2),
+            "cost": cost_entry,
         }
 
     artifacts.record_run(
@@ -126,6 +131,7 @@ async def escalate(
             "status": payload["status"],
             "handover": payload["handover"],
             "model": config.escalator,
+            "cost": cost_entry,
         },
     )
     return payload

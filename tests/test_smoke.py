@@ -72,7 +72,7 @@ N/A.
 File \`utils.py\` exposes \`${op}\`.
 EOF
   done
-  echo '{"result": "Wrote 3 specs."}'
+  echo '{"result": "Wrote 3 specs.", "usage": {"inputTokens": 500, "outputTokens": 200, "cacheCreationTokens": 0, "cacheReadTokens": 0}}'
   exit 0
 fi
 
@@ -121,7 +121,7 @@ EOF
   touch "$REPO_ROOT/utils.py"
   echo "$BODY" >> "$REPO_ROOT/utils.py"
   rmdir "$REPO_ROOT/utils.py.lock"
-  echo '{"result": "Wrote function."}'
+  echo '{"result": "Wrote function.", "usage": {"inputTokens": 300, "outputTokens": 100, "cacheCreationTokens": 0, "cacheReadTokens": 0}}'
   exit 0
 fi
 
@@ -140,7 +140,7 @@ if [[ $PROMPT == *"# Handover:"* ]]; then
 
 Spec was ambiguous; chose b=0 → 0 to avoid raising. Implementation appended.
 EOF
-  echo '{"result": "Resolved task."}'
+  echo '{"result": "Resolved task.", "usage": {"inputTokens": 400, "outputTokens": 150, "cacheCreationTokens": 0, "cacheReadTokens": 0}}'
   exit 0
 fi
 
@@ -159,11 +159,11 @@ Three functions implemented; divide chose b=0 → 0 per escalator note.
 ## OK / not flagged
 - add, multiply implementations match specs.
 EOF
-  echo '{"result": "Wrote review."}'
+  echo '{"result": "Wrote review.", "usage": {"inputTokens": 400, "outputTokens": 150, "cacheCreationTokens": 0, "cacheReadTokens": 0}}'
   exit 0
 fi
 
-echo '{"result": "fake claude default"}'
+echo '{"result": "fake claude default", "usage": {"inputTokens": 100, "outputTokens": 50, "cacheCreationTokens": 0, "cacheReadTokens": 0}}'
 """
 
 
@@ -245,3 +245,65 @@ def test_smoke_end_to_end(tmp_path: Path, monkeypatch):
     assert rev_result["ok"], rev_result
     assert rev_result["review_path"] == ".cascade/review.md"
     assert "## Summary" in (repo / ".cascade" / "review.md").read_text()
+
+
+def test_status_returns_cumulative_cost(tmp_path: Path):
+    """Verify that status() aggregates cost from recent runs."""
+    import json
+    from cascade_mcp import artifacts, server
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".git").mkdir()
+
+    dirs = artifacts.init_cascade_dir(repo)
+
+    # Write a fake run with cost data
+    cost_entry = {
+        "tier": "worker",
+        "model": "claude-haiku-4-5",
+        "input_tokens": 100,
+        "output_tokens": 50,
+        "cache_creation_tokens": 0,
+        "cache_read_tokens": 0,
+        "cost_usd": 0.001,
+    }
+    fake_run = {
+        "kind": "implement",
+        "ts": 1234567890,
+        "completed": [".cascade/specs/01-thing.md"],
+        "handovers": [],
+        "crashed": [],
+        "model": "claude-haiku-4-5",
+        "cost": {
+            "actual_usd": 0.001,
+            "vs_all_sonnet_usd": 0.003,
+            "vs_all_opus_usd": 0.005,
+            "tiers": [cost_entry],
+        },
+    }
+
+    # Write the fake run file
+    run_file = dirs.runs / "1234567890-implement.json"
+    run_file.write_text(json.dumps(fake_run, indent=2))
+
+    # Call status() by invoking it directly (not via MCP)
+    from cascade_mcp.config import load_config
+
+    # Patch _config, _repo_root to return our test values
+    original_config = server._config
+    original_repo_root = server._repo_root
+
+    try:
+        server._config = lambda: load_config(env={}, yaml_path=tmp_path / "noconfig.yaml")
+        server._repo_root = lambda: repo
+
+        result = server.status()
+
+        assert "cumulative_cost" in result
+        assert result["cumulative_cost"]["actual_usd"] > 0
+        assert "tiers" in result["cumulative_cost"]
+        assert len(result["cumulative_cost"]["tiers"]) > 0
+    finally:
+        server._config = original_config
+        server._repo_root = original_repo_root

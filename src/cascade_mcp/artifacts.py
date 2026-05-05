@@ -36,14 +36,14 @@ class CascadeDirs:
     def review(self) -> Path:
         return self.cascade / "review.md"
 
-    def spec_path(self, num: int, name: str) -> Path:
-        return self.specs / f"{num:02d}-{_slug(name)}.md"
+    def spec_path(self, prefix: str, name: str) -> Path:
+        return self.specs / f"{prefix}-{_slug(name)}.md"
 
-    def handover_path(self, num: int, name: str) -> Path:
-        return self.handovers / f"{num:02d}-{_slug(name)}.md"
+    def handover_path(self, prefix: str, name: str) -> Path:
+        return self.handovers / f"{prefix}-{_slug(name)}.md"
 
-    def work_dir(self, num: int) -> Path:
-        return self.work / f"{num:02d}"
+    def work_dir(self, prefix: str) -> Path:
+        return self.work / prefix
 
 
 def _slug(name: str) -> str:
@@ -76,8 +76,8 @@ def write_plan(dirs: CascadeDirs, content: str) -> Path:
     return dirs.plan
 
 
-def write_spec(dirs: CascadeDirs, num: int, name: str, content: str) -> Path:
-    p = dirs.spec_path(num, name)
+def write_spec(dirs: CascadeDirs, prefix: str, name: str, content: str) -> Path:
+    p = dirs.spec_path(prefix, name)
     p.write_text(content)
     return p
 
@@ -156,6 +156,28 @@ def _rm_tree(p: Path) -> None:
         p.rmdir()
     else:
         p.unlink(missing_ok=True)
+
+
+def plan_spec_states(dirs: CascadeDirs, recent_run_limit: int = 20) -> list[dict]:
+    """Classify each spec as completed / handover / pending."""
+    runs = recent_runs(dirs, limit=recent_run_limit)
+    completed_stems: set[str] = set()
+    for r in runs:
+        for entry in r.get("completed") or []:
+            # entries are relative paths like ".cascade/specs/01-foo.md"
+            completed_stems.add(Path(entry).stem)
+
+    out: list[dict] = []
+    for spec in list_specs(dirs):
+        stem = spec.stem
+        if (dirs.handovers / spec.name).exists():
+            state = "handover"
+        elif stem in completed_stems:
+            state = "completed"
+        else:
+            state = "pending"
+        out.append({"spec": spec.name, "state": state})
+    return out
 
 
 def find_repo_root(start: Path) -> Path:

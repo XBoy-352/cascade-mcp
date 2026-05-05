@@ -30,11 +30,27 @@ class TokenUsage:
         if not isinstance(parsed, dict):
             return cls()
         src = parsed.get("usage") if isinstance(parsed.get("usage"), dict) else parsed
+        # claude -p --output-format json uses snake_case in the "usage" block.
+        # Fall back to camelCase for forward-compat if the CLI ever changes.
         return cls(
-            input_tokens=int(src.get("inputTokens") or 0),
-            output_tokens=int(src.get("outputTokens") or 0),
-            cache_creation_tokens=int(src.get("cacheCreationTokens") or 0),
-            cache_read_tokens=int(src.get("cacheReadTokens") or 0),
+            input_tokens=int(
+                src.get("input_tokens") or src.get("inputTokens") or 0
+            ),
+            output_tokens=int(
+                src.get("output_tokens") or src.get("outputTokens") or 0
+            ),
+            cache_creation_tokens=int(
+                src.get("cache_creation_input_tokens")
+                or src.get("cacheCreationInputTokens")
+                or src.get("cacheCreationTokens")
+                or 0
+            ),
+            cache_read_tokens=int(
+                src.get("cache_read_input_tokens")
+                or src.get("cacheReadInputTokens")
+                or src.get("cacheReadTokens")
+                or 0
+            ),
         )
 
     def __add__(self, other: TokenUsage) -> TokenUsage:
